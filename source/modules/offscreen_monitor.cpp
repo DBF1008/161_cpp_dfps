@@ -16,27 +16,41 @@
 
 #include "offscreen_monitor.h"
 #include "utils/misc.h"
-#include "utils/misc_android.h"
 #include <spdlog/spdlog.h>
 
-// constexpr char MODULE_NAME[] = "OffscreenMonitor";
-constexpr int RESTRICTED_TASK_NR_MIN = 10;
+constexpr char MODULE_NAME[] = "OffscreenMonitor";
 
-OffscreenMonitor::OffscreenMonitor() : prevOffscreen_(false) {}
+OffscreenMonitor::OffscreenMonitor() : dw_(DwCreate(MODULE_NAME)) {}
 
 OffscreenMonitor::~OffscreenMonitor() {}
 
 void OffscreenMonitor::Start(void) {
     using namespace std::placeholders;
     CoSubscribe("cgroup.re.list", std::bind(&OffscreenMonitor::OnRestrictedList, this, _1));
+    CoSubscribe("input.touch", std::bind(&OffscreenMonitor::OnInput, this, _1));
+    CoSubscribe("input.btn", std::bind(&OffscreenMonitor::OnInput, this, _1));
 }
 
 void OffscreenMonitor::OnRestrictedList(const void *data) {
-    auto pids = CoBridge::Get<PidList>(data);
-    bool isOffscreen = pids.size() > RESTRICTED_TASK_NR_MIN;
-    if (isOffscreen != prevOffscreen_) {
-        prevOffscreen_ = isOffscreen;
+    const auto &pids = CoBridge::Get<PidList>(data);
+    Apply(decider_.OnTaskCount(static_cast<int>(pids.size()), GetNowTs()));
+}
+
+void OffscreenMonitor::OnInput(const void *) {
+    // Any touch/button edge means the user is present and the screen is on.
+    Apply(decider_.OnInput(GetNowTs()));
+}
+
+void OffscreenMonitor::OnTimer(void) { Apply(decider_.OnTimer(GetNowTs())); }
+
+void OffscreenMonitor::Apply(const OffscreenDecider::Decision &decision) {
+    if (decision.changed) {
+        bool isOffscreen = decision.offscreen;
         SPDLOG_DEBUG("offscreen.state {}", isOffscreen);
         CoPublish("offscreen.state", &isOffscreen);
+    }
+    if (decision.timerPending) {
+        DwSetWork(
+            dw_, [this]() { OnTimer(); }, decision.timerAtUs);
     }
 }

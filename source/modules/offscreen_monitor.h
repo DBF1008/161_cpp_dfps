@@ -17,8 +17,13 @@
 #pragma once
 
 #include "cobridge_type.h"
+#include "offscreen_decider.h"
 #include "platform/module_base.h"
 
+// Bridges the CoBridge event bus to the pure OffscreenDecider: it feeds the decider
+// the restricted-cpuset task count and user-input edges, arms a DelayedWorker to
+// commit debounced flips when no further cgroup event arrives, and publishes
+// "offscreen.state" only when the confirmed state changes.
 class OffscreenMonitor : public ModuleBase {
 public:
     OffscreenMonitor();
@@ -27,5 +32,10 @@ public:
 
 private:
     void OnRestrictedList(const void *data);
-    bool prevOffscreen_;
+    void OnInput(const void *data);
+    void OnTimer(void);
+    void Apply(const OffscreenDecider::Decision &decision);
+
+    OffscreenDecider decider_;
+    DelayedWorker::Handle dw_;
 };

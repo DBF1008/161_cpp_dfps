@@ -76,6 +76,5 @@ private:
 
     DelayedWorker::Handle dwInput_;
     DelayedWorker::Handle dwGesture_;
-    DelayedWorker::Handle dwWakeup_;
     HeavyWorker::Handle hw_;
 };

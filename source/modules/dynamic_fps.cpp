@@ -59,7 +59,6 @@ DynamicFps::DynamicFps(const std::string &configPath, const std::string &notifyP
       forceSwitch_(false),
       dwInput_(DwCreate(MODULE_NAME)),
       dwGesture_(DwCreate(MODULE_NAME)),
-      dwWakeup_(DwCreate(MODULE_NAME)),
       hw_(HwCreate(MODULE_NAME)) {
     LoadConfig(configPath);
 }
@@ -269,16 +268,15 @@ void DynamicFps::OnOffscreen(const void *data) {
     isOffscreen_ = isOff;
     if (isOff) {
         overridedApp_ = OFFSCREEN_PKG_NAME;
-        SwitchRefreshRate(true);
     } else {
-        auto exitOffscreen = [=]() {
-            if (overridedApp_ == OFFSCREEN_PKG_NAME) {
-                overridedApp_ = "";
-                SwitchRefreshRate(true);
-            }
-        };
-        DwSetWork(dwWakeup_, exitOffscreen, GetNowTs() + MsToUs(gestureSlackMs_));
+        // Screen-on is already debounced by OffscreenMonitor, so restore the normal
+        // rule immediately instead of waiting a slack window. This makes the refresh
+        // rate recover right after unlock rather than seconds later.
+        if (overridedApp_ == OFFSCREEN_PKG_NAME) {
+            overridedApp_ = "";
+        }
     }
+    SwitchRefreshRate(true);
 }
 
 void DynamicFps::SwitchRefreshRate(bool force) {
