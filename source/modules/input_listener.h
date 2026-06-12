@@ -19,6 +19,7 @@
 #include "cobridge_type.h"
 #include "platform/module_base.h"
 #include "utils/input_reader.h"
+#include "utils/input_track.h"
 #include "utils/time_counter.h"
 #include <map>
 #include <memory>
@@ -42,13 +43,11 @@ private:
     void FlushPendingReaders(void);
 
     void PreparePoll(void);
-    void AddPoll(int fd);
-    void RemovePoll(int fd);
     void CancelPoll(void);
 
     void HandleInput(int fd);
     void HandleTouchInput(const InputReader::Info &info);
-    void HandleBtnInput(const InputReader::Info &info);
+    void HandleBtnInput(int fd, const InputReader::Info &info);
     bool IsGestureStartPos(float x, float y);
 
     float swipeThd_;
@@ -58,18 +57,16 @@ private:
     int holdDelayUs_;
 
     std::map<int, std::unique_ptr<InputReader>> readers_;
-    std::vector<std::string> addPending_;
-    std::vector<std::string> removePending_;
-    std::vector<pollfd> pollfds_;
+    PendingDevSet pending_;
+    PollFdSet pollFds_;
     int cancelPollFd_;
     std::thread th_;
     std::mutex mut_;
 
     InputReader::InfoHandler touchHandler_;
-    InputReader::InfoHandler btnHandler_;
 
     InputReader::Info prevTouch_;
-    int prevBtn_;
+    BtnPressCounter btnCounter_;
     InputData prevClassified_;
     InputData classified_;
 

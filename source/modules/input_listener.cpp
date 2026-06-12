@@ -44,7 +44,7 @@ void ReadUnused(int fd) {
     read(fd, unusedBuf, sizeof(unusedBuf));
 }
 
-InputListener::InputListener() : cancelPollFd_(-1), prevBtn_(0), swipeDist_(0.0), startX_(0.5), startY_(0.5) {
+InputListener::InputListener() : cancelPollFd_(-1), swipeDist_(0.0), startX_(0.5), startY_(0.5) {
     swipeThd_ = 0.01;
     gestureThdX_ = 0.03;
     gestureThdY_ = 0.03;
@@ -55,7 +55,6 @@ InputListener::InputListener() : cancelPollFd_(-1), prevBtn_(0), swipeDist_(0.0)
 
     using namespace std::placeholders;
     touchHandler_ = std::bind(&InputListener::HandleTouchInput, this, _1);
-    btnHandler_ = std::bind(&InputListener::HandleBtnInput, this, _1);
 }
 
 InputListener::~InputListener() {}
@@ -73,12 +72,12 @@ void InputListener::TouchEventThread(void) {
     SetSelfThreadName(MODULE_NAME);
     for (;;) {
         FlushPendingReaders();
-        int nr = poll(pollfds_.data(), pollfds_.size(), -1);
+        int nr = poll(pollFds_.Data(), pollFds_.Size(), -1);
         if (nr <= 0) {
             Sleep(POLL_RETRY_US);
             continue;
         }
-        for (const auto &pfd : pollfds_) {
+        for (const auto &pfd : pollFds_.View()) {
             if ((pfd.revents & POLLIN) == 0) {
                 continue;
             }
@@ -93,13 +92,13 @@ void InputListener::OnInputDevUpdated(const std::string &filename, int flag) {
     switch (flag) {
         case Inotify::CREATE: {
             std::lock_guard _(mut_);
-            addPending_.emplace_back(path);
+            pending_.PushAdd(path);
             CancelPoll();
             break;
         }
         case Inotify::DELETE: {
             std::lock_guard _(mut_);
-            removePending_.emplace_back(path);
+            pending_.PushRemove(path);
             CancelPoll();
             break;
         }
@@ -135,7 +134,7 @@ void InputListener::AddReader(const std::string &path) {
         auto reader = std::make_unique<InputReader>(path);
         const auto &prop = reader->GetProp();
         readers_.emplace(prop.fd, std::move(reader));
-        AddPoll(prop.fd);
+        pollFds_.Add(prop.fd);
         SPDLOG_DEBUG("Add {} '{}'", std::to_string(prop.devType), prop.name);
     } catch (const std::exception &e) {
         // SPDLOG_INFO("Unknown input device '{}'", path);
@@ -148,21 +147,28 @@ void InputListener::RemoveReader(const std::string &path) {
         if (prop.path != path) {
             continue;
         }
-        // clear prev input info from this device
-        InputReader::Info info;
+        // clear residual input state contributed by this device so the
+        // published state converges once the device is gone
         switch (prop.devType) {
-            case InputReader::DevType::TOUCH_PANEL:
+            case InputReader::DevType::TOUCH_PANEL: {
+                swipeDist_ = 0.0;
+                InputReader::Info info;
                 HandleTouchInput(info);
                 break;
+            }
             case InputReader::DevType::BTN:
-            case InputReader::DevType::MOUSE:
-                HandleBtnInput(info);
+            case InputReader::DevType::MOUSE: {
+                if (btnCounter_.Erase(fd) == BtnPressCounter::Transition::Released) {
+                    bool pressed = false;
+                    CoPublish("input.btn", &pressed);
+                }
                 break;
+            }
             default:
                 break;
         }
         SPDLOG_DEBUG("Remove {} '{}'", std::to_string(prop.devType), prop.name);
-        RemovePoll(fd);
+        pollFds_.Remove(fd);
         readers_.erase(fd);
         return;
     }
@@ -170,12 +176,8 @@ void InputListener::RemoveReader(const std::string &path) {
 
 void InputListener::FlushPendingReaders(void) {
     std::lock_guard _(mut_);
-    for (const auto &p : removePending_) {
-        RemoveReader(p);
-    }
-    for (const auto &p : addPending_) {
-        AddReader(p);
-    }
+    pending_.Drain([this](const std::string &p) { RemoveReader(p); },
+                   [this](const std::string &p) { AddReader(p); });
 }
 
 void InputListener::PreparePoll(void) {
@@ -185,35 +187,8 @@ void InputListener::PreparePoll(void) {
         throw FmtException("Failed to init InputListener event pipe");
     }
 
-    AddPoll(fdPair[0]);
+    pollFds_.Add(fdPair[0]);
     cancelPollFd_ = fdPair[1];
-}
-
-void InputListener::AddPoll(int fd) {
-    pollfd pfd;
-    memset(&pfd, 0, sizeof(pfd));
-    pfd.fd = fd;
-    pfd.events = POLLIN;
-
-    bool noUnused = true;
-    for (auto &p : pollfds_) {
-        if (p.fd < 0) {
-            p = pfd;
-            noUnused = false;
-        }
-    }
-    if (noUnused) {
-        pollfds_.emplace_back(pfd);
-    }
-}
-
-void InputListener::RemovePoll(int fd) {
-    for (auto &p : pollfds_) {
-        if (p.fd == fd) {
-            p.fd = -1;
-            break;
-        }
-    }
 }
 
 void InputListener::CancelPoll(void) { write(cancelPollFd_, &cancelPollFd_, sizeof(cancelPollFd_)); }
@@ -230,10 +205,8 @@ void InputListener::HandleInput(int fd) {
             reader->Parse(touchHandler_);
             break;
         case InputReader::DevType::BTN:
-            reader->Parse(btnHandler_);
-            break;
-        case InputReader::DevType::MOUSE:
-            reader->Parse(btnHandler_); // EV_KEY only, EV_REL not used
+        case InputReader::DevType::MOUSE: // EV_KEY only, EV_REL not used
+            reader->Parse([this, fd](const InputReader::Info &info) { HandleBtnInput(fd, info); });
             break;
         default:
             break;
@@ -280,14 +253,21 @@ void InputListener::HandleTouchInput(const InputReader::Info &info) {
     prevClassified_ = classified_;
 }
 
-void InputListener::HandleBtnInput(const InputReader::Info &info) {
-    auto pressedCnt = prevBtn_ + (info.pressed ? 1 : -1);
-    pressedCnt = Cap(pressedCnt, 0, INT_MAX);
-    if (pressedCnt * prevBtn_ == 0) {
-        bool pressed = pressedCnt > 0;
-        CoPublish("input.btn", &pressed);
+void InputListener::HandleBtnInput(int fd, const InputReader::Info &info) {
+    switch (btnCounter_.Press(fd, info.pressed)) {
+        case BtnPressCounter::Transition::Pressed: {
+            bool pressed = true;
+            CoPublish("input.btn", &pressed);
+            break;
+        }
+        case BtnPressCounter::Transition::Released: {
+            bool pressed = false;
+            CoPublish("input.btn", &pressed);
+            break;
+        }
+        case BtnPressCounter::Transition::None:
+            break;
     }
-    prevBtn_ = pressedCnt;
 }
 
 bool InputListener::IsGestureStartPos(float x, float y) {
