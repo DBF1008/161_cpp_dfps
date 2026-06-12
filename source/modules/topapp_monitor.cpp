@@ -18,47 +18,121 @@
 #include "utils/atrace.h"
 #include "utils/misc.h"
 #include "utils/misc_android.h"
+#include <scn/scn.h>
 #include <spdlog/spdlog.h>
 
 constexpr char MODULE_NAME[] = "TopappMonitor";
-constexpr int64_t TOP_APP_SWITCH_DELAY_MS = 800;
-constexpr size_t TOP_TASK_NR_DIFF_MIN = 10;
 
-TopappMonitor::TopappMonitor() : topappNr_(0), hw_(HwCreate(MODULE_NAME)), dw_(DwCreate(MODULE_NAME)) {}
+TopappMonitor::TopappMonitor()
+    : lastDumpsysMs_(0),
+      dwPoll_(DwCreate(MODULE_NAME)),
+      hw_(HwCreate(MODULE_NAME)),
+      dwCheck_(DwCreate(MODULE_NAME)) {}
 
 TopappMonitor::~TopappMonitor() {}
 
 void TopappMonitor::Start(void) {
     using namespace std::placeholders;
     CoSubscribe("cgroup.ta.list", std::bind(&TopappMonitor::OnTopappList, this, _1));
+    // Kick off the periodic safety-net poll
+    ScheduleNextPoll();
 }
 
+// ---------------------------------------------------------------------------
+// Fast path: triggered by cpuset task-file changes published by CgroupListener
+// ---------------------------------------------------------------------------
 void TopappMonitor::OnTopappList(const void *data) {
     if (CoHasSubscriber("topapp.pkgName") == false) {
         return;
     }
 
     const auto &pl = CoBridge::Get<PidList>(data);
-    auto nr = static_cast<int>(pl.size());
-    if (std::abs(nr - topappNr_) <= TOP_TASK_NR_DIFF_MIN) {
+    if (pl.empty()) {
         return;
     }
-    topappNr_ = nr;
 
-    auto delayed = [this]() {
-        auto heavywork = [this]() {
-            ATRACE_SCOPE(GetTopAppName);
-            auto pkgName = GetTopAppNameDumpsys();
-            if (pkgName.empty()) {
-                return;
+    // --- PID-set based detection (primary signal) ---
+    PidSetDiff diff;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        PidSet currentPids = ToPidSet(pl);
+        diff = ComparePidSets(currentPids, confirmedPids_);
+    }
+
+    if (diff.quickTrigger) {
+        // High confidence: PID sets are substantially different -> quick check
+        SPDLOG_DEBUG("topapp quick trigger: jaccard={:.2f} countDelta={}", diff.jaccardDistance, diff.countDelta);
+        DwSetWork(dwCheck_, [this]() { DoCheck(false); },
+                  GetNowTs() + MsToUs(TOPAPP_QUICK_CHECK_DELAY_MS));
+        return;
+    }
+
+    // --- Count-based fallback (secondary signal) ---
+    if (std::abs(diff.countDelta) > TOPAPP_COUNT_DIFF_SLOW) {
+        SPDLOG_DEBUG("topapp slow trigger: countDelta={}", diff.countDelta);
+        DwSetWork(dwCheck_, [this]() { DoCheck(false); },
+                  GetNowTs() + MsToUs(TOPAPP_SLOW_CHECK_DELAY_MS));
+    }
+
+    // If neither path fires, the periodic poll will still verify within
+    // TOPAPP_PERIODIC_POLL_MS, so missed switches are bounded in time.
+}
+
+// ---------------------------------------------------------------------------
+// Core check: run dumpsys on the heavy-worker thread, publish if changed
+// ---------------------------------------------------------------------------
+void TopappMonitor::DoCheck(bool fromPeriodic) {
+    // Rate-limit dumpsys invocations
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        int64_t nowMs = UsToMs(GetNowTs());
+        if (nowMs - lastDumpsysMs_ < TOPAPP_MIN_DUMPSYS_INTERVAL_MS) {
+            SPDLOG_DEBUG("topapp check skipped: rate limit (fromPeriodic={})", fromPeriodic);
+            return;
+        }
+        lastDumpsysMs_ = nowMs;
+    }
+
+    auto heavywork = [this, fromPeriodic]() {
+        ATRACE_SCOPE(GetTopAppName);
+        auto pkgName = GetTopAppNameDumpsys();
+        if (pkgName.empty()) {
+            return;
+        }
+
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (pkgName != prevPkgName_) {
+            SPDLOG_DEBUG("topapp.pkgName {} -> {}", prevPkgName_, pkgName);
+            prevPkgName_ = pkgName;
+            // Publish the new package name -- DynamicFps will apply the rule
+            CoPublish("topapp.pkgName", &pkgName);
+            // Update the confirmed PID set so future comparisons use the
+            // new app's threads as the baseline.  Re-read the cpuset file
+            // because the PIDs at trigger time may already be stale.
+            // NOTE: We read inline on the heavy-worker thread which is fine
+            // -- the file is tiny (~a few KB).
+            // We don't have direct access to the CgroupListener's path here,
+            // but we can read the canonical path ourselves.
+            std::string buf;
+            PidList pl;
+            if (ReadFile("/dev/cpuset/top-app/tasks", &buf, 32 * 1024) > 0) {
+                scn::scan_list(buf, pl, '\n');
+                confirmedPids_ = ToPidSet(pl);
             }
-            if (pkgName != prevPkgName_) {
-                prevPkgName_ = pkgName;
-                SPDLOG_DEBUG("topapp.pkgName {}", pkgName);
-                CoPublish("topapp.pkgName", &pkgName);
-            }
-        };
-        HwSetWork(hw_, heavywork);
+        }
     };
-    DwSetWork(dw_, delayed, GetNowTs() + MsToUs(TOP_APP_SWITCH_DELAY_MS));
+    HwSetWork(hw_, heavywork);
+}
+
+// ---------------------------------------------------------------------------
+// Periodic safety-net poll
+// ---------------------------------------------------------------------------
+void TopappMonitor::ScheduleNextPoll(void) {
+    auto poll = [this]() {
+        if (CoHasSubscriber("topapp.pkgName")) {
+            DoCheck(true);
+        }
+        ScheduleNextPoll(); // reschedule for the next interval
+    };
+    DwSetWork(dwPoll_, poll, GetNowTs() + MsToUs(TOPAPP_PERIODIC_POLL_MS));
 }

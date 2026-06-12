@@ -18,7 +18,11 @@
 
 #include "cobridge_type.h"
 #include "platform/module_base.h"
+#include "topapp_detect.h"
 #include "utils/time_counter.h"
+#include <mutex>
+#include <set>
+#include <string>
 
 class TopappMonitor : public ModuleBase {
 public:
@@ -28,9 +32,24 @@ public:
 
 private:
     void OnTopappList(const void *data);
+    void DoCheck(bool fromPeriodic);
+    void ScheduleNextPoll(void);
 
-    int topappNr_;
-    std::string prevPkgName_;
+    // PID-set based detection (replaces the old count-based topappNr_)
+    PidSet confirmedPids_;          // PID set at the last confirmed app switch
+    std::string prevPkgName_;       // last published package name
+
+    // Rate-limiting for dumpsys calls
+    int64_t lastDumpsysMs_;
+
+    // Periodic safety-net poll
+    DelayedWorker::Handle dwPoll_;
+
+    // Debounced check (quick or slow path)
     HeavyWorker::Handle hw_;
-    DelayedWorker::Handle dw_;
+    DelayedWorker::Handle dwCheck_;
+
+    // Serialises access from the cpuset-event thread and the periodic-poll
+    // thread, both of which may invoke DoCheck() concurrently.
+    std::mutex mutex_;
 };
