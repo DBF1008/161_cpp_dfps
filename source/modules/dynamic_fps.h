@@ -66,6 +66,7 @@ private:
     bool touchPressed_;
     bool btnPressed_;
     bool active_;
+    bool activeAtLastSwitch_;
     bool lowBrightness_;
     TimeCounter brightnessTimer_;
     std::string curApp_;

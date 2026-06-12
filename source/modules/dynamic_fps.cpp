@@ -15,6 +15,7 @@
  */
 
 #include "dynamic_fps.h"
+#include "brightness_policy.h"
 #include "cobridge_type.h"
 #include "utils/fmt_exception.h"
 #include "utils/misc.h"
@@ -53,6 +54,7 @@ DynamicFps::DynamicFps(const std::string &configPath, const std::string &notifyP
       touchPressed_(false),
       btnPressed_(false),
       active_(false),
+      activeAtLastSwitch_(false),
       lowBrightness_(false),
       isOffscreen_(false),
       curHz_(INT32_MAX),
@@ -283,20 +285,28 @@ void DynamicFps::OnOffscreen(const void *data) {
 
 void DynamicFps::SwitchRefreshRate(bool force) {
     forceSwitch_ = force;
-    if (active_) {
+    // A brightness change almost always rides along with either a forced switch
+    // (wake-up, top-app switch) or the active->idle edge (the user just finished
+    // interacting, e.g. dragging the brightness slider). Resample brightness on
+    // those transitions so the idle decision never reuses a stale verdict; the
+    // periodic interval stays as a catch-all. See modules/brightness_policy.h.
+    const bool active = active_;
+    const bool leftActive = activeAtLastSwitch_ && !active;
+    activeAtLastSwitch_ = active;
+    if (active) {
         HwSetWork(hw_, [this]() {
             auto rule = GetCurrentRule();
             SwitchRefreshRate(rule.active);
         });
     } else {
-        HwSetWork(hw_, [this]() {
+        HwSetWork(hw_, [this, force, leftActive]() {
             auto rule = GetCurrentRule();
-            if (brightnessTimer_.ElapsedS() > BRIGHTNESS_SAMPLE_INTERVAL_S) {
+            if (BrightnessPolicy::ShouldResampleBrightness(force, leftActive, brightnessTimer_.ElapsedS(),
+                                                           BRIGHTNESS_SAMPLE_INTERVAL_S)) {
                 brightnessTimer_.Reset();
-                auto brightness = GetScreenBrightness();
-                lowBrightness_ = brightness < enableMinBrightness_;
+                lowBrightness_ = BrightnessPolicy::IsLowBrightness(GetScreenBrightness(), enableMinBrightness_);
             }
-            SwitchRefreshRate(lowBrightness_ ? rule.active : rule.idle);
+            SwitchRefreshRate(BrightnessPolicy::SelectIdleHz(lowBrightness_, rule.idle, rule.active));
         });
     }
 }
