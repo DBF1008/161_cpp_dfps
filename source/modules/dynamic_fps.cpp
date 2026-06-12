@@ -28,7 +28,7 @@ constexpr int DEFAULT_ENABLE_MIN_BRIGHTNESS = 8;
 constexpr bool DEFAULT_USE_SF_BACKDOOR = false;
 constexpr int MIN_TOUCH_SLACK_MS = 100;
 constexpr int MAX_ENABLE_MIN_BRIGHTNESS = 255;
-constexpr double BRIGHTNESS_SAMPLE_INTERVAL_S = 10;
+constexpr double BRIGHTNESS_SAMPLE_INTERVAL_S = 2;
 constexpr char UNIVERSIAL_PKG_NAME[] = "*";
 constexpr char OFFSCREEN_PKG_NAME[] = "-";
 
@@ -54,6 +54,7 @@ DynamicFps::DynamicFps(const std::string &configPath, const std::string &notifyP
       btnPressed_(false),
       active_(false),
       lowBrightness_(false),
+      brightnessStale_(true),
       isOffscreen_(false),
       curHz_(INT32_MAX),
       forceSwitch_(false),
@@ -228,6 +229,7 @@ void DynamicFps::OnInput(void) {
         DwSetWork(dwInput_, nullptr, DelayedWorker::SLEEP_TS);
     } else {
         auto enterIdle = [=]() {
+            brightnessStale_ = true;
             active_ = false;
             SwitchRefreshRate();
         };
@@ -271,6 +273,7 @@ void DynamicFps::OnOffscreen(const void *data) {
         overridedApp_ = OFFSCREEN_PKG_NAME;
         SwitchRefreshRate(true);
     } else {
+        brightnessStale_ = true;
         auto exitOffscreen = [=]() {
             if (overridedApp_ == OFFSCREEN_PKG_NAME) {
                 overridedApp_ = "";
@@ -278,6 +281,16 @@ void DynamicFps::OnOffscreen(const void *data) {
             }
         };
         DwSetWork(dwWakeup_, exitOffscreen, GetNowTs() + MsToUs(gestureSlackMs_));
+    }
+}
+
+void DynamicFps::SampleBrightness(void) {
+    if (brightnessStale_ || brightnessTimer_.ElapsedS() > BRIGHTNESS_SAMPLE_INTERVAL_S) {
+        brightnessTimer_.Reset();
+        brightnessStale_ = false;
+        auto brightness = GetScreenBrightness();
+        lowBrightness_ = brightness < enableMinBrightness_;
+        SPDLOG_DEBUG("brightness={}, lowBrightness={}", brightness, lowBrightness_);
     }
 }
 
@@ -291,11 +304,7 @@ void DynamicFps::SwitchRefreshRate(bool force) {
     } else {
         HwSetWork(hw_, [this]() {
             auto rule = GetCurrentRule();
-            if (brightnessTimer_.ElapsedS() > BRIGHTNESS_SAMPLE_INTERVAL_S) {
-                brightnessTimer_.Reset();
-                auto brightness = GetScreenBrightness();
-                lowBrightness_ = brightness < enableMinBrightness_;
-            }
+            SampleBrightness();
             SwitchRefreshRate(lowBrightness_ ? rule.active : rule.idle);
         });
     }

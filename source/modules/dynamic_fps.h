@@ -50,6 +50,7 @@ private:
     void SwitchRefreshRate(bool force = false);
     void SwitchRefreshRate(int hz);
     void NotifyRefreshRate(const std::string_view &hz);
+    void SampleBrightness(void);
 
     bool useSfBackdoor_;
     int64_t touchSlackMs_;
@@ -67,6 +68,7 @@ private:
     bool btnPressed_;
     bool active_;
     bool lowBrightness_;
+    bool brightnessStale_;
     TimeCounter brightnessTimer_;
     std::string curApp_;
     std::string overridedApp_;
