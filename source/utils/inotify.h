@@ -54,7 +54,7 @@ public:
     Inotify();
     ~Inotify();
 
-    void Add(const std::string &path, int mask, Notifier notifier);
+    void Add(const std::string &path, int mask, Notifier notifier, bool allowCreate = false);
     void WaitAndHandle(void);
 
 private:
@@ -62,9 +62,14 @@ private:
         Notifier notifier;
         std::string path;
         int mask;
+        bool allowCreate = false;
+        int retryCount = 0;
+        int64_t retryTime = 0;
+        uint32_t generation = 0;
     };
 
     int fd_;
+    uint32_t nextGeneration_ = 0;
     std::unordered_map<int, WatchItem> items_;
     std::vector<uint8_t> buf_;
 };

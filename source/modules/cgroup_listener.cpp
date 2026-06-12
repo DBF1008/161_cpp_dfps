@@ -92,7 +92,7 @@ void CgroupListener::Start(void) {
     auto addWatch = [=](const std::string &path, auto callback) {
         auto inoti = Inotifier::GetInstance();
         try {
-            inoti->Add(path, Inotify::MODIFY, callback);
+            inoti->Add(path, Inotify::MODIFY, callback, false);
         } catch (const std::exception &e) {
             SPDLOG_WARN("{}", e.what());
         }

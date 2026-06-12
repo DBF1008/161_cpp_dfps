@@ -24,7 +24,7 @@
 class Inotifier : public Singleton<Inotifier> {
 public:
     Inotifier();
-    void Add(const std::string &path, int mask, Inotify::Notifier notifier);
+    void Add(const std::string &path, int mask, Inotify::Notifier notifier, bool allowCreate = false);
 
 private:
     Inotify inoti_;

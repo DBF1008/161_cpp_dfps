@@ -157,7 +157,7 @@ void Daemon(void) {
     SPDLOG_INFO("{} {}[{}], by {}", PROC_NAME, VERSION, GetGitCommitHash(), AUTHOR);
 
     Inotify inotify;
-    inotify.Add(configFile, Inotify::CLOSE_WRITE, nullptr);
+    inotify.Add(configFile, Inotify::CLOSE_WRITE, nullptr, true);
 
     StartNewApp();
 
