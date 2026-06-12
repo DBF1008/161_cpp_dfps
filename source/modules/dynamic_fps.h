@@ -26,11 +26,23 @@ public:
     DynamicFps(const std::string &configPath, const std::string &notifyPath);
     void Start(void);
 
+    // Validate config file without starting any service.
+    // Returns empty string on success, human-readable error message on failure.
+    static std::string ValidateConfig(const std::string &configPath);
+
 private:
     struct FpsRule {
         int idle;
         int active;
     };
+
+    static std::string TrimString(const std::string &str);
+    static bool ParseLineForValidation(const std::string &line, bool &useSfBackdoor,
+                                       bool &hasOffscreen, bool &hasUniversial,
+                                       FpsRule &offscreen, FpsRule &universial,
+                                       std::map<std::string, FpsRule> &rules,
+                                       std::string &errMsg);
+    static bool IsInvalidRuleForValidation(const FpsRule &rule, bool useSfBackdoor);
 
     void LoadConfig(const std::string &configPath);
     void ParseLine(const std::string &line);

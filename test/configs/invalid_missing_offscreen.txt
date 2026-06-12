@@ -1,0 +1,6 @@
+# INVALID: offscreen rule is missing
+/touchSlackMs 4000
+/useSfBackdoor 0
+
+com.miHoYo.Yuanshen 60 60
+* 60 120

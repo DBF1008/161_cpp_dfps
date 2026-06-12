@@ -1,0 +1,3 @@
+# Valid: minimal config with only required rules
+- -1 -1
+* 60 120

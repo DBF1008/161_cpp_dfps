@@ -183,6 +183,142 @@ std::string DynamicFps::FindInvalidRule(void) {
     return {};
 }
 
+// ---------------------------------------------------------------------------
+// Static helpers for config pre-validation (daemon-side, no service startup)
+// ---------------------------------------------------------------------------
+
+std::string DynamicFps::TrimString(const std::string &str) {
+    if (str.empty()) {
+        return str;
+    }
+    auto firstScan = str.find_first_not_of(" \n\r");
+    auto first = (firstScan == std::string::npos) ? str.length() : firstScan;
+    auto last = str.find_last_not_of(" \n\r");
+    return str.substr(first, last - first + 1);
+}
+
+bool DynamicFps::IsInvalidRuleForValidation(const FpsRule &rule, bool useSfBackdoor) {
+    auto isDefaultRule = [](const FpsRule &r) { return r.idle == -1 && r.active == -1; };
+    auto isSfBackdoorRule = [](const FpsRule &r) { return r.idle < 20 && r.active < 20; };
+    return isDefaultRule(rule) == false && useSfBackdoor != isSfBackdoorRule(rule);
+}
+
+bool DynamicFps::ParseLineForValidation(const std::string &line, bool &useSfBackdoor,
+                                        bool &hasOffscreen, bool &hasUniversial,
+                                        FpsRule &offscreen, FpsRule &universial,
+                                        std::map<std::string, FpsRule> &rules,
+                                        std::string &errMsg) {
+    auto isComment = [](const std::string &l) { return l[0] == '#'; };
+    auto isTunable = [](const std::string &l) { return l[0] == '/'; };
+
+    char name[256];
+    char value[256];
+    name[0] = '\0';
+    value[0] = '\0';
+
+    if (line.empty() || isComment(line)) {
+        return true;
+    }
+
+    if (isTunable(line)) {
+        if (sscanf(line.c_str(), "/%s %s", name, value) == 2) {
+            std::string tunable(name);
+            std::string val(value);
+            if (tunable == "useSfBackdoor") {
+                try {
+                    useSfBackdoor = (std::stoi(val) > 0);
+                } catch (...) {
+                    errMsg = "Invalid value for tunable 'useSfBackdoor': " + val;
+                    return false;
+                }
+            } else if (tunable == "touchSlackMs") {
+                try {
+                    std::stoi(val);
+                } catch (...) {
+                    errMsg = "Invalid value for tunable 'touchSlackMs': " + val;
+                    return false;
+                }
+            } else if (tunable == "enableMinBrightness") {
+                try {
+                    std::stoi(val);
+                } catch (...) {
+                    errMsg = "Invalid value for tunable 'enableMinBrightness': " + val;
+                    return false;
+                }
+            }
+            // Unknown tunables are silently ignored (same as runtime behavior)
+        }
+        // Malformed tunable lines are silently skipped (same as runtime behavior)
+    } else {
+        FpsRule rule;
+        if (sscanf(line.c_str(), "%s %d %d", name, &rule.idle, &rule.active) == 3) {
+            std::string pkgName(name);
+            if (pkgName == UNIVERSIAL_PKG_NAME) {
+                hasUniversial = true;
+                universial = rule;
+            } else if (pkgName == OFFSCREEN_PKG_NAME) {
+                hasOffscreen = true;
+                offscreen = rule;
+            } else {
+                rules.emplace(pkgName, rule);
+            }
+        }
+        // Malformed rule lines are silently skipped (same as runtime behavior)
+    }
+
+    return true;
+}
+
+std::string DynamicFps::ValidateConfig(const std::string &configPath) {
+    FILE *fp = fopen(configPath.c_str(), "re");
+    if (fp == NULL) {
+        return "Cannot open config '" + configPath + "'";
+    }
+
+    bool useSfBackdoor = DEFAULT_USE_SF_BACKDOOR;
+    bool hasOffscreen = false;
+    bool hasUniversial = false;
+    FpsRule offscreen = {};
+    FpsRule universial = {};
+    std::map<std::string, FpsRule> rules;
+
+    char buf[256];
+    while (feof(fp) == false) {
+        buf[0] = '\0';
+        fgets(buf, sizeof(buf), fp);
+        auto line = TrimString(buf);
+        std::string errMsg;
+        if (!ParseLineForValidation(line, useSfBackdoor, hasOffscreen, hasUniversial,
+                                    offscreen, universial, rules, errMsg)) {
+            fclose(fp);
+            return errMsg;
+        }
+    }
+    fclose(fp);
+
+    if (!hasOffscreen) {
+        return "Offscreen rule not specified in the config file";
+    }
+    if (!hasUniversial) {
+        return "Default rule not specified in the config file";
+    }
+
+    // Check rule type consistency with useSfBackdoor
+    if (IsInvalidRuleForValidation(offscreen, useSfBackdoor)) {
+        return "Rule of 'offscreen' is invalid";
+    }
+    if (IsInvalidRuleForValidation(universial, useSfBackdoor)) {
+        return "Rule of 'default' is invalid";
+    }
+    for (const auto &[name, rule] : rules) {
+        if (IsInvalidRuleForValidation(rule, useSfBackdoor)) {
+            return "Rule of '" + name + "' is invalid";
+        }
+    }
+
+    return {};
+}
+
 DynamicFps::FpsRule DynamicFps::GetCurrentRule(void) const {
     FpsRule rule;
     const auto &pkgName = overridedApp_.empty() ? curApp_ : overridedApp_;

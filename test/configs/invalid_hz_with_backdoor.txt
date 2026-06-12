@@ -1,0 +1,6 @@
+# INVALID: useSfBackdoor is 1 (backdoor mode) but rules use Hz values (>= 20)
+/useSfBackdoor 1
+
+com.miHoYo.Yuanshen 60 60
+- -1 -1
+* 60 120

@@ -1,0 +1,14 @@
+# Valid config with various comments and blank lines
+# This is a comment
+
+/touchSlackMs 2000
+/enableMinBrightness 16
+/useSfBackdoor 0
+
+# Per-app rules
+com.example.game 60 60
+com.example.browser 60 90
+
+# Required rules below
+- -1 -1
+* 60 120

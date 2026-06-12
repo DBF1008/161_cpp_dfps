@@ -1,0 +1,8 @@
+# Valid config: surfaceflinger backdoor mode
+# Rules use index values (< 20) when useSfBackdoor is enabled
+/useSfBackdoor 1
+
+com.miHoYo.Yuanshen 2 0
+com.hypergryph.arknights 2 0
+- -1 -1
+* 2 3

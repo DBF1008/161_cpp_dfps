@@ -25,6 +25,7 @@
 #include <spdlog/spdlog.h>
 
 #include "dfps.h"
+#include "modules/dynamic_fps.h"
 #include "utils/inotify.h"
 #include "utils/misc.h"
 #include "utils/misc_android.h"
@@ -41,6 +42,7 @@ constexpr int TERM_SIG = SIGUSR1;
 std::string configFile;
 std::string logFile;
 std::string notifyFile;
+bool checkOnly;
 
 static pid_t dead_pid;
 static pid_t new_pid;
@@ -149,6 +151,17 @@ void DaemonSigHandler(int signum) {
     }
 }
 
+void CheckConfig(void) {
+    auto error = DynamicFps::ValidateConfig(configFile);
+    if (error.empty()) {
+        SPDLOG_INFO("Config validation passed");
+        exit(EXIT_SUCCESS);
+    } else {
+        SPDLOG_ERROR("Config validation failed: {}", error);
+        exit(EXIT_FAILURE);
+    }
+}
+
 void Daemon(void) {
     signal(SIGCHLD, DaemonSigHandler);
     signal(SIGTERM, DaemonSigHandler);
@@ -163,7 +176,15 @@ void Daemon(void) {
 
     for (;;) {
         inotify.WaitAndHandle();
-        SPDLOG_INFO("Config file updated, restart {} to load new config file", PROC_NAME);
+        SPDLOG_INFO("Config file updated, validating new config...");
+
+        auto configError = DynamicFps::ValidateConfig(configFile);
+        if (!configError.empty()) {
+            SPDLOG_ERROR("Invalid config, keeping current {} running: {}", PROC_NAME, configError);
+            continue;
+        }
+
+        SPDLOG_INFO("Config is valid, restarting {} to load new config", PROC_NAME);
         KillOldApp();
         Sleep(SToUs(0.5)); // wait finishing termination
         StartNewApp();
@@ -173,11 +194,12 @@ void Daemon(void) {
 void PrintHelp(void) { std::cout << std::endl << HELP_DESC << std::endl; }
 
 void ParseOpt(int argc, char **argv) {
-    static const char opt_string[] = "ho:n:";
+    static const char opt_string[] = "ho:n:c";
     static const struct option long_opts[] = {
         {"help", no_argument, NULL, 'h'},
         {"outfile", required_argument, NULL, 'o'},
         {"notify", required_argument, NULL, 'n'},
+        {"check", no_argument, NULL, 'c'},
         {NULL, 0, 0, 0},
     };
     int opt;
@@ -193,6 +215,9 @@ void ParseOpt(int argc, char **argv) {
                 break;
             case 'n':
                 notifyFile = std::string(optarg);
+                break;
+            case 'c':
+                checkOnly = true;
                 break;
             default:
                 PrintHelp();
@@ -218,6 +243,11 @@ int main(int argc, char **argv) {
     InitArgv(argc, argv);
     ParseOpt(argc, argv);
     InitLogger();
+
+    if (checkOnly) {
+        CheckConfig();
+        return EXIT_SUCCESS; // unreachable, CheckConfig calls exit()
+    }
 
     pid_t pid = fork();
     if (pid == 0) {
