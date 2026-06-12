@@ -32,6 +32,12 @@ public:
     ~InputListener();
     void Start(void) override;
 
+#ifdef UNIT_TEST
+    friend class InputListenerTest;
+    struct SkipInit {};
+    explicit InputListener(SkipInit);
+#endif
+
 private:
     void TouchEventThread(void);
     void OnInputDevUpdated(const std::string &filename, int flag);

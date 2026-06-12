@@ -58,6 +58,18 @@ InputListener::InputListener() : cancelPollFd_(-1), prevBtn_(0), swipeDist_(0.0)
     btnHandler_ = std::bind(&InputListener::HandleBtnInput, this, _1);
 }
 
+#ifdef UNIT_TEST
+InputListener::InputListener(SkipInit)
+    : cancelPollFd_(0), prevBtn_(0), swipeDist_(0.0), startX_(0.5), startY_(0.5) {
+    swipeThd_ = 0.01;
+    gestureThdX_ = 0.03;
+    gestureThdY_ = 0.03;
+    gestureDelayUs_ = 2.0;
+    holdDelayUs_ = 1.0;
+    // Skip InitReaders() — test sets up pollfds_/readers_ directly
+}
+#endif
+
 InputListener::~InputListener() {}
 
 void InputListener::Start(void) {
@@ -153,10 +165,16 @@ void InputListener::RemoveReader(const std::string &path) {
         switch (prop.devType) {
             case InputReader::DevType::TOUCH_PANEL:
                 HandleTouchInput(info);
+                // Force gesture/swipe/hold state to idle so DynamicFps converges
+                gestureTimer_.Reset();
+                classified_ = InputData{};
+                prevClassified_ = InputData{};
+                CoPublish("input.state", &classified_);
                 break;
             case InputReader::DevType::BTN:
             case InputReader::DevType::MOUSE:
                 HandleBtnInput(info);
+                prevBtn_ = 0;
                 break;
             default:
                 break;
@@ -169,13 +187,32 @@ void InputListener::RemoveReader(const std::string &path) {
 }
 
 void InputListener::FlushPendingReaders(void) {
-    std::lock_guard _(mut_);
-    for (const auto &p : removePending_) {
+    std::vector<std::string> adds, removes;
+    {
+        std::lock_guard _(mut_);
+        adds.swap(addPending_);
+        removes.swap(removePending_);
+    }
+    if (removes.empty() && adds.empty()) {
+        return;
+    }
+    for (const auto &p : removes) {
         RemoveReader(p);
     }
-    for (const auto &p : addPending_) {
+    for (const auto &p : adds) {
         AddReader(p);
     }
+    // Compact dead pollfd entries (fd < 0) left by RemovePoll
+    size_t alive = 0;
+    for (size_t i = 0; i < pollfds_.size(); i++) {
+        if (pollfds_[i].fd >= 0) {
+            if (i != alive) {
+                pollfds_[alive] = pollfds_[i];
+            }
+            alive++;
+        }
+    }
+    pollfds_.resize(alive);
 }
 
 void InputListener::PreparePoll(void) {
