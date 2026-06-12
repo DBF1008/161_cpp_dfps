@@ -18,6 +18,7 @@
 
 #include "cobridge_type.h"
 #include "platform/module_base.h"
+#include "topapp_switch_detector.h"
 #include "utils/time_counter.h"
 
 class TopappMonitor : public ModuleBase {
@@ -29,7 +30,7 @@ public:
 private:
     void OnTopappList(const void *data);
 
-    int topappNr_;
+    TopappSwitchDetector switchDetector_;
     std::string prevPkgName_;
     HeavyWorker::Handle hw_;
     DelayedWorker::Handle dw_;

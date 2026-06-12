@@ -22,9 +22,8 @@
 
 constexpr char MODULE_NAME[] = "TopappMonitor";
 constexpr int64_t TOP_APP_SWITCH_DELAY_MS = 800;
-constexpr size_t TOP_TASK_NR_DIFF_MIN = 10;
 
-TopappMonitor::TopappMonitor() : topappNr_(0), hw_(HwCreate(MODULE_NAME)), dw_(DwCreate(MODULE_NAME)) {}
+TopappMonitor::TopappMonitor() : hw_(HwCreate(MODULE_NAME)), dw_(DwCreate(MODULE_NAME)) {}
 
 TopappMonitor::~TopappMonitor() {}
 
@@ -39,11 +38,9 @@ void TopappMonitor::OnTopappList(const void *data) {
     }
 
     const auto &pl = CoBridge::Get<PidList>(data);
-    auto nr = static_cast<int>(pl.size());
-    if (std::abs(nr - topappNr_) <= TOP_TASK_NR_DIFF_MIN) {
+    if (switchDetector_.Update(pl) == false) {
         return;
     }
-    topappNr_ = nr;
 
     auto delayed = [this]() {
         auto heavywork = [this]() {
