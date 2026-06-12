@@ -25,6 +25,7 @@
 #include <spdlog/spdlog.h>
 
 #include "dfps.h"
+#include "platform/supervisor.h"
 #include "utils/inotify.h"
 #include "utils/misc.h"
 #include "utils/misc_android.h"
@@ -37,14 +38,11 @@ constexpr char HELP_DESC[] =
     "Usage: dfps [-o log_file] config_file";
 constexpr char VERSION[] = "v1(23.01.15)";
 constexpr int TERM_SIG = SIGUSR1;
+constexpr int STARTUP_GRACE_MS = 1000;
 
 std::string configFile;
 std::string logFile;
 std::string notifyFile;
-
-static pid_t dead_pid;
-static pid_t new_pid;
-static pid_t old_pid;
 
 Dfps dfps;
 
@@ -102,44 +100,18 @@ void AppSigHandler(int sig) {
 
 void SetSigHandler(void) { signal(TERM_SIG, AppSigHandler); }
 
-void StartNewApp(void) {
-    new_pid = fork();
-    if (new_pid == 0) {
+pid_t ForkWorker(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
         SetSigHandler();
         AppMain();
+        _exit(EXIT_FAILURE);
     }
-
-    Sleep(SToUs(1.0));
-    if (new_pid != dead_pid) {
-        old_pid = new_pid;
-    } else {
-        SPDLOG_INFO("Failed to start {}(pid={})", PROC_NAME, new_pid);
-    }
-}
-
-void KillOldApp(void) {
-    if (old_pid) {
-        kill(old_pid, TERM_SIG);
-    }
+    return pid;
 }
 
 void DaemonSigHandler(int signum) {
-    pid_t child_pid;
-    int status;
     switch (signum) {
-        case SIGCHLD:
-            child_pid = wait(&status);
-            if (child_pid != new_pid && child_pid != old_pid) {
-                return;
-            }
-            dead_pid = child_pid;
-            if (WIFSIGNALED(status)) {
-                SPDLOG_ERROR("{}(pid={}) terminated unexpectedly, try to get tombstone", PROC_NAME, dead_pid);
-                // wait tombstone generated
-                Sleep(SToUs(1.0));
-                PrintTombstone(dead_pid);
-            }
-            break;
         case SIGTERM:
         case SIGINT:
             SPDLOG_INFO("Terminated by user");
@@ -150,7 +122,6 @@ void DaemonSigHandler(int signum) {
 }
 
 void Daemon(void) {
-    signal(SIGCHLD, DaemonSigHandler);
     signal(SIGTERM, DaemonSigHandler);
     signal(SIGINT, DaemonSigHandler);
 
@@ -159,14 +130,31 @@ void Daemon(void) {
     Inotify inotify;
     inotify.Add(configFile, Inotify::CLOSE_WRITE, nullptr);
 
-    StartNewApp();
+    Supervisor sup(ForkWorker, STARTUP_GRACE_MS, TERM_SIG);
+    sup.SetCrashHandler([](pid_t pid) {
+        SPDLOG_ERROR("{}(pid={}) terminated unexpectedly, try to get tombstone", PROC_NAME, pid);
+        Sleep(SToUs(1.0)); // wait tombstone generated
+        PrintTombstone(pid);
+    });
+
+    if (sup.StartInitial()) {
+        SPDLOG_INFO("{} is up (pid={})", PROC_NAME, sup.CurrentPid());
+    } else {
+        SPDLOG_ERROR("Failed to start {} with the initial config", PROC_NAME);
+    }
 
     for (;;) {
         inotify.WaitAndHandle();
-        SPDLOG_INFO("Config file updated, restart {} to load new config file", PROC_NAME);
-        KillOldApp();
-        Sleep(SToUs(0.5)); // wait finishing termination
-        StartNewApp();
+        SPDLOG_INFO("Config file updated, validating new config for {}", PROC_NAME);
+        // Start the new worker first and only retire the running one once the new
+        // config is confirmed good, so a broken config never drops the service.
+        if (sup.Reload()) {
+            SPDLOG_INFO("New config applied, {} restarted (pid={})", PROC_NAME, sup.CurrentPid());
+        } else if (sup.CurrentPid() > 0) {
+            SPDLOG_ERROR("New config rejected, keep current {} (pid={}) running", PROC_NAME, sup.CurrentPid());
+        } else {
+            SPDLOG_ERROR("New config rejected and {} is not running, waiting for a valid config", PROC_NAME);
+        }
     }
 }
 
