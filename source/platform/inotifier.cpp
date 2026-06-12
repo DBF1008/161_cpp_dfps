@@ -31,6 +31,6 @@ Inotifier::Inotifier() {
     th_.detach();
 }
 
-void Inotifier::Add(const std::string &path, int mask, Inotify::Notifier notifier) {
-    return inoti_.Add(path, mask, notifier);
+void Inotifier::Add(const std::string &path, int mask, Inotify::Notifier notifier, Inotify::Recovery recovery) {
+    return inoti_.Add(path, mask, notifier, recovery);
 }

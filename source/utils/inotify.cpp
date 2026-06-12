@@ -18,12 +18,13 @@
 #include "atrace.h"
 #include "fmt_exception.h"
 #include <fcntl.h>
+#include <spdlog/spdlog.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
 constexpr int WAIT_MOVE_US = 500 * 1000;
-constexpr int RECREATE_DEFAULT_PERM = 666;
+constexpr int RECREATE_DEFAULT_PERM = 0666;
 constexpr std::size_t EVT_BUF_SIZE = 65536;
 
 Inotify::Inotify() : buf_(EVT_BUF_SIZE) {
@@ -40,7 +41,7 @@ Inotify::~Inotify() {
     close(fd_);
 }
 
-void Inotify::Add(const std::string &path, int mask, Notifier notifier) {
+void Inotify::Add(const std::string &path, int mask, Notifier notifier, Recovery recovery) {
     mask |= DELETE_SELF | MOVE_SELF;
     auto wd = inotify_add_watch(fd_, path.c_str(), mask);
     if (wd < 0) {
@@ -51,6 +52,7 @@ void Inotify::Add(const std::string &path, int mask, Notifier notifier) {
     item.path = path;
     item.mask = mask;
     item.notifier = notifier;
+    item.recovery = recovery;
     items_[wd] = item;
 }
 
@@ -70,21 +72,48 @@ void Inotify::WaitAndHandle(void) {
         if (item.notifier && (evt->mask & item.mask)) {
             item.notifier(evt->len ? evt->name : item.path, evt->mask);
         }
-        // re-establish watching after deleting
+        // The kernel auto-removed this watch (target deleted, moved or replaced,
+        // or the event queue overflowed). Re-establish it. NOTE: Rewatch()
+        // mutates items_, so `it` and `item` must not be used afterwards.
         if (evt->mask & (IGNORED | DELETE_SELF | MOVE_SELF)) {
-            const auto &path = item.path.c_str();
-            if (access(path, F_OK) != 0) {
-                usleep(WAIT_MOVE_US);
-                if (access(path, F_OK) != 0) {
-                    int fd = creat(path, RECREATE_DEFAULT_PERM);
-                    if (fd > 0) {
-                        close(fd);
-                    }
-                }
-            }
-            auto wd = inotify_add_watch(fd_, path, item.mask);
-            items_[wd] = item;
-            items_.erase(evt->wd);
+            Rewatch(evt->wd);
         }
     }
+}
+
+void Inotify::Rewatch(int oldWd) {
+    auto it = items_.find(oldWd);
+    if (it == items_.end()) {
+        return;
+    }
+    // Copy the watch info, then drop the stale descriptor *before* re-adding.
+    // The kernel may immediately hand the same wd number back for the new watch;
+    // erasing after the insert would then delete the entry we just created and
+    // silently kill the watch (e.g. config hot-reload would stop working).
+    WatchItem item = it->second;
+    items_.erase(it);
+
+    if (access(item.path.c_str(), F_OK) != 0) {
+        // Give a moved/replaced/briefly-missing target a moment to settle.
+        usleep(WAIT_MOVE_US);
+        if (access(item.path.c_str(), F_OK) != 0 && item.recovery == Recovery::Recreate) {
+            // Only regular files this daemon owns may be recreated. System
+            // pseudo files (cpuset, sysfs, device nodes) must never be
+            // fabricated, otherwise we shadow the real kernel interface.
+            int fd = creat(item.path.c_str(), RECREATE_DEFAULT_PERM);
+            if (fd >= 0) {
+                close(fd);
+            }
+        }
+    }
+
+    auto wd = inotify_add_watch(fd_, item.path.c_str(), item.mask);
+    if (wd < 0) {
+        // Target is gone for good (e.g. a cpuset this device does not have).
+        // Drop the watch cleanly instead of spinning or poisoning items_ with a
+        // bogus -1 entry that would make every later event unreliable.
+        SPDLOG_WARN("Lost inotify watch on '{}', stopped monitoring it", item.path);
+        return;
+    }
+    items_[wd] = item;
 }

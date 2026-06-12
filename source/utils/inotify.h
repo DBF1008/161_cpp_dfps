@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -24,6 +25,16 @@
 class Inotify {
 public:
     using Notifier = std::function<void(const std::string &, int)>;
+
+    // How to recover a watch whose target was deleted, moved or replaced.
+    //   ReWatch  - only re-attach to the path if it (still) exists. Never create
+    //              it. Use for kernel pseudo files (cpuset, sysfs, /dev nodes)
+    //              that must not be fabricated.
+    //   Recreate - re-attach to the path, creating an empty file first if it is
+    //              truly gone. Use only for regular files this daemon owns
+    //              (e.g. its own config file).
+    enum class Recovery { ReWatch, Recreate };
+
     enum {
         ACCESS = 0x00000001,
         MODIFY = 0x00000002,
@@ -54,7 +65,7 @@ public:
     Inotify();
     ~Inotify();
 
-    void Add(const std::string &path, int mask, Notifier notifier);
+    void Add(const std::string &path, int mask, Notifier notifier, Recovery recovery = Recovery::ReWatch);
     void WaitAndHandle(void);
 
 private:
@@ -62,7 +73,12 @@ private:
         Notifier notifier;
         std::string path;
         int mask;
+        Recovery recovery;
     };
+
+    // Re-establish the watch identified by oldWd after its target was deleted,
+    // moved or replaced. Safe against descriptor reuse and add failures.
+    void Rewatch(int oldWd);
 
     int fd_;
     std::unordered_map<int, WatchItem> items_;
