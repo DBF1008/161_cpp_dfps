@@ -17,6 +17,7 @@
 #pragma once
 
 #include "cobridge_type.h"
+#include "offscreen_detector.h"
 #include "platform/module_base.h"
 
 class OffscreenMonitor : public ModuleBase {
@@ -27,5 +28,7 @@ public:
 
 private:
     void OnRestrictedList(const void *data);
-    bool prevOffscreen_;
+    void OnTopappList(const void *data);
+
+    OffscreenDetector detector_;
 };

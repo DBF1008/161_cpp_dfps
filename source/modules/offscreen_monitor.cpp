@@ -19,24 +19,28 @@
 #include "utils/misc_android.h"
 #include <spdlog/spdlog.h>
 
-// constexpr char MODULE_NAME[] = "OffscreenMonitor";
-constexpr int RESTRICTED_TASK_NR_MIN = 10;
-
-OffscreenMonitor::OffscreenMonitor() : prevOffscreen_(false) {}
+OffscreenMonitor::OffscreenMonitor() {}
 
 OffscreenMonitor::~OffscreenMonitor() {}
 
 void OffscreenMonitor::Start(void) {
     using namespace std::placeholders;
     CoSubscribe("cgroup.re.list", std::bind(&OffscreenMonitor::OnRestrictedList, this, _1));
+    CoSubscribe("cgroup.ta.list", std::bind(&OffscreenMonitor::OnTopappList, this, _1));
 }
 
 void OffscreenMonitor::OnRestrictedList(const void *data) {
     auto pids = CoBridge::Get<PidList>(data);
-    bool isOffscreen = pids.size() > RESTRICTED_TASK_NR_MIN;
-    if (isOffscreen != prevOffscreen_) {
-        prevOffscreen_ = isOffscreen;
-        SPDLOG_DEBUG("offscreen.state {}", isOffscreen);
-        CoPublish("offscreen.state", &isOffscreen);
+    auto restrictedNr = static_cast<int>(pids.size());
+    if (detector_.Update(restrictedNr)) {
+        bool isOff = detector_.isOffscreen;
+        SPDLOG_DEBUG("offscreen.state {} (restricted={})", isOff, restrictedNr);
+        CoPublish("offscreen.state", &isOff);
     }
+}
+
+void OffscreenMonitor::OnTopappList(const void *data) {
+    auto pids = CoBridge::Get<PidList>(data);
+    detector_.topappNr = static_cast<int>(pids.size());
+    detector_.topappValid = true;
 }

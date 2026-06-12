@@ -211,12 +211,35 @@ void DynamicFps::AddReactor(void) {
 void DynamicFps::OnInputTouch(const void *data) {
     const auto &pressed = CoBridge::Get<bool>(data);
     touchPressed_ = pressed;
+
+    // Touch is definitive proof the screen is on.
+    // If we're stuck in an offscreen override (false positive from the
+    // restricted-cgroup heuristic), clear it immediately so the refresh
+    // rate switches back without waiting for the gestureSlackMs timeout.
+    if (pressed && isOffscreen_) {
+        isOffscreen_ = false;
+        if (overridedApp_ == OFFSCREEN_PKG_NAME) {
+            overridedApp_ = "";
+        }
+        DwSetWork(dwWakeup_, nullptr, DelayedWorker::SLEEP_TS);
+    }
+
     OnInput();
 }
 
 void DynamicFps::OnInputBtn(const void *data) {
     const auto &pressed = CoBridge::Get<bool>(data);
     btnPressed_ = pressed;
+
+    // Physical button press is definitive proof the screen is on.
+    if (pressed && isOffscreen_) {
+        isOffscreen_ = false;
+        if (overridedApp_ == OFFSCREEN_PKG_NAME) {
+            overridedApp_ = "";
+        }
+        DwSetWork(dwWakeup_, nullptr, DelayedWorker::SLEEP_TS);
+    }
+
     OnInput();
 }
 
@@ -268,6 +291,8 @@ void DynamicFps::OnOffscreen(const void *data) {
 
     isOffscreen_ = isOff;
     if (isOff) {
+        // Cancel any pending wakeup recovery from a previous offscreen cycle
+        DwSetWork(dwWakeup_, nullptr, DelayedWorker::SLEEP_TS);
         overridedApp_ = OFFSCREEN_PKG_NAME;
         SwitchRefreshRate(true);
     } else {
